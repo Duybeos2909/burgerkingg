@@ -2613,13 +2613,17 @@
     }
 
     function formatCurrency(value) {
-      return `$${Number(value || 0).toFixed(2)}`;
+      const amountUsd = Number(value || 0);
+      if (i18n.getLanguage() === 'vi') {
+        const amountVnd = Math.round(amountUsd * Number(PAYMENT_CONFIG.usdToVnd || 0));
+        return `${new Intl.NumberFormat('vi-VN').format(amountVnd)} đ`;
+      }
+      return `$${amountUsd.toFixed(2)}`;
     }
 
     function formatMoney(cents) {
       if (!Number.isSafeInteger(cents)) throw new TypeError('Money amounts must be integer cents.');
-      const locale = i18n.getLanguage() === 'vi' ? 'vi-VN' : 'en-US';
-      return new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD' }).format(cents / 100);
+      return formatCurrency(cents / 100);
     }
 
     function formatTime(seconds) {
@@ -2700,6 +2704,17 @@
       apiHealthy = healthy;
       apiBanner.innerHTML = `<strong>API:</strong> ${escapeHtml(message)}`;
       apiBanner.style.borderColor = healthy ? 'rgba(51,178,73,.2)' : 'rgba(255,255,255,.1)';
+    }
+
+    function getLocalMenuStatusText() {
+      return i18n.getLanguage() === 'vi'
+        ? 'Menu được quản lý trong trình duyệt này'
+        : 'Menu managed in this browser';
+    }
+
+    function localizePriceText(text) {
+      if (i18n.getLanguage() !== 'vi') return text;
+      return String(text || '').replace(/\$(\d+(?:\.\d{1,2})?)/g, (_, amount) => formatCurrency(Number(amount)));
     }
 
     function readLocalAdminMenu() {
@@ -2845,7 +2860,7 @@
         stores = hasLiveStores ? storesRes.stores : FALLBACK_STORES;
         setApiBanner(
           usesLocalAdminMenu
-            ? 'Menu được quản lý trong trình duyệt này'
+            ? getLocalMenuStatusText()
             : hasLiveMenu && hasLiveDeals && hasLiveStores
             ? 'Connected to https://burgerking-backend.onrender.com/api'
             : 'Connected; showing demo content where database data is empty',
@@ -2932,21 +2947,25 @@
         const visual = getVisualForItem(item);
         const localized = i18n.localizeMenuItem(item);
         const defaultItem = FALLBACK_MENU.find((entry) =>
-          String(entry.id) === String(item.id) && entry.name === item.name
+          String(entry.id) === String(item.id) &&
+          String(entry.name).trim().toLowerCase() === String(item.name).trim().toLowerCase()
         );
         const hasCustomAdminDescription = usesLocalAdminMenu &&
           (!defaultItem || item.description !== defaultItem.description);
-        const description = hasCustomAdminDescription
+        const description = defaultItem
+          ? (localized.description || item.description || 'Flame-grilled and made fresh.')
+          : hasCustomAdminDescription
           ? item.description
           : localized.description || item.description || 'Flame-grilled and made fresh.';
+        const displayName = localized.name || item.name;
         return `
           <article class="menu-card" data-category="${escapeHtml(normalizeCategoryKey(item.category))}">
             <div class="menu-media" style="background:${visual.color}" ${item.image?'':'aria-hidden="true"'}>
-              ${item.image?`<img src="${escapeHtml(item.image)}" alt="${escapeHtml(item.name)}">`:escapeHtml(visual.emoji)}
+              ${item.image?`<img src="${escapeHtml(item.image)}" alt="${escapeHtml(displayName)}">`:escapeHtml(visual.emoji)}
             </div>
             <div class="menu-body">
               <span class="badge">${escapeHtml(localized.category || titleCase(String(item.category).trim()))}</span>
-              <h3 class="menu-name">${escapeHtml(item.name)}</h3>
+              <h3 class="menu-name">${escapeHtml(displayName)}</h3>
               <p class="menu-desc">${escapeHtml(description)}</p>
               <div class="menu-meta">
                 <span class="price">${formatCurrency(item.price)}</span>
@@ -2970,7 +2989,7 @@
           <div class="deal-tag">${escapeHtml(localized.tag || t('deals.limited'))}</div>
           <div class="eyebrow">${deal.is_app_only ? t('deals.app') : t('deals.limited')}</div>
           <h3>${escapeHtml(localized.title || 'Hot Deal')}</h3>
-          <p>${escapeHtml(localized.offer || 'Fresh offer available now.')}</p>
+          <p>${escapeHtml(localizePriceText(localized.offer || 'Fresh offer available now.'))}</p>
           <div class="deal-meta">
             <div class="timer" id="deal-timer-${deal.id}">${formatTime(deal.seconds_remaining)}</div>
             ${deal.promo_code ? `<div class="deal-code">Code: ${escapeHtml(deal.promo_code)}</div>` : ''}
@@ -3384,9 +3403,9 @@
       updateAuthUI();
       restoreGuestCart();
       updateCartUI();
-      setApiBanner(
+        setApiBanner(
         usesLocalAdminMenu
-          ? 'Menu được quản lý trong trình duyệt này'
+          ? getLocalMenuStatusText()
           : apiHealthy ? 'Connected to https://burgerking-backend.onrender.com/api' : 'Backend not reachable. Showing fallback demo data.',
         apiHealthy
       );
@@ -3430,7 +3449,7 @@
         updateCartUI();
         setApiBanner(
           usesLocalAdminMenu
-            ? 'Menu được quản lý trong trình duyệt này'
+          ? getLocalMenuStatusText()
             : 'Connected to https://burgerking-backend.onrender.com/api · account created',
           true
         );
@@ -3481,7 +3500,7 @@
         updateCartUI();
         setApiBanner(
           usesLocalAdminMenu
-            ? 'Menu được quản lý trong trình duyệt này'
+          ? getLocalMenuStatusText()
             : 'Connected to https://burgerking-backend.onrender.com/api · signed in',
           true
         );
@@ -3530,7 +3549,7 @@
         throw new Error(t('checkout.invalidCart'));
       }
       const locale = i18n.getLanguage() === 'vi' ? 'vi-VN' : 'en-US';
-      const amountLabel = `${formatMoney(totalCents)} ≈ ${new Intl.NumberFormat(locale).format(checkoutPaymentAmountVnd)} ₫`;
+      const amountLabel = `${formatMoney(totalCents)} ≈ ${new Intl.NumberFormat(locale).format(checkoutPaymentAmountVnd)} đ`;
       document.getElementById('checkout-transfer-amount').textContent = amountLabel;
       document.getElementById('checkout-transfer-note').textContent = checkoutOrderId;
       document.getElementById('checkout-review-email').textContent = checkoutEmailInput.value.trim();
@@ -4192,6 +4211,7 @@
       updateCartUI();
       updateSelectedStoreUI();
       updateAuthUI();
+      if (usesLocalAdminMenu) setApiBanner(getLocalMenuStatusText(), apiHealthy);
       if (checkoutModal.style.display === 'flex') {
         try {
           renderCheckoutSummary();

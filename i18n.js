@@ -11,7 +11,7 @@
       'cart.empty': 'Your bag is empty. Add something flame-grilled.', 'cart.subtotal': 'Subtotal',
       'cart.discount': 'Discount', 'cart.total': 'Total',
       'cart.checkout': 'Checkout', 'cart.add': 'Add to bag +', 'cart.each': 'each',
-      'hero.banner': '🔥 LIMITED TIME: Double Whopper for $5.99 — Today Only',
+      'hero.banner': '🔥 LIMITED TIME: Double Whopper — Today Only',
       'hero.eyebrow': 'Flame-Grilled Since 1953', 'hero.title': 'Have It<br>Your Way.',
       'hero.description': '100% beef. Flame-grilled to perfection. No freezers. No shortcuts. Ever.',
       'hero.order': 'ORDER NOW', 'hero.seeMenu': 'SEE MENU',
@@ -85,6 +85,7 @@
       'menu.desc.combo': 'Whopper + Fries + Drink — the classic trio.',
       'menu.desc.chickenRoyal': 'Crispy chicken, rich mayo, shredded lettuce.',
       'menu.desc.brownie': 'Warm, fudgy, dangerously good.',
+      'menu.desc.cocaCola': 'Classic Coca-Cola, ice cold and refreshing.',
       'menu.vi.whopper': 'Bò nướng lửa, cà chua tươi, xà lách giòn và sốt mayonnaise béo ngậy.',
       'menu.vi.doubleWhopper': 'Hai miếng bò nướng lửa cùng đầy đủ topping, ngon khó cưỡng.',
       'menu.vi.crispyChicken': 'Gà phi lê tẩm bột chiên giòn, dưa chuột muối và sốt mayo trên bánh brioche.',
@@ -174,7 +175,7 @@
       'cart.empty': 'Giỏ hàng đang trống. Hãy chọn món nướng lửa yêu thích.', 'cart.subtotal': 'Tạm tính',
       'cart.discount': 'Giảm giá', 'cart.total': 'Tổng cộng',
       'cart.checkout': 'Thanh toán', 'cart.add': 'Thêm vào giỏ +', 'cart.each': 'mỗi món',
-      'hero.banner': '🔥 ƯU ĐÃI CÓ HẠN: Double Whopper chỉ $5.99 — Chỉ hôm nay',
+      'hero.banner': '🔥 ƯU ĐÃI CÓ HẠN: Double Whopper — Chỉ hôm nay',
       'hero.eyebrow': 'Nướng lửa từ năm 1953', 'hero.title': 'Thưởng thức<br>theo cách của bạn.',
       'hero.description': '100% thịt bò. Nướng lửa thơm ngon hoàn hảo. Không cấp đông. Không lối tắt.',
       'hero.order': 'ĐẶT MÓN NGAY', 'hero.seeMenu': 'XEM THỰC ĐƠN',
@@ -248,6 +249,7 @@
       'menu.vi.combo': 'Whopper + khoai tây chiên + nước uống, bộ ba kinh điển.',
       'menu.vi.chickenRoyal': 'Gà giòn, sốt mayo béo ngậy và xà lách thái sợi.',
       'menu.vi.brownie': 'Brownie ấm mềm, đậm vị chocolate, ngon khó cưỡng.',
+      'menu.vi.cocaCola': 'Coca-Cola truyền thống, thêm đá mát lạnh và sảng khoái.',
       'deal.vi.doubleDownDeal': 'Ưu đãi Double Down', 'deal.vi.loyaltyBonus': 'Thưởng khách hàng thân thiết',
       'deal.vi.freeFriesFriday': 'Thứ Sáu khoai tây miễn phí', 'deal.vi.appExclusive': 'Ưu đãi độc quyền trên ứng dụng',
       'deal.vi.comboKing': 'Combo Hoàng Gia',
@@ -362,14 +364,16 @@
       'crispy chicken sandwich': 'crispyChicken', 'spicy crispy chicken': 'spicyChicken',
       'bk veggie burger': 'veggie', 'onion rings': 'onionRings', 'large fries': 'fries',
       'chocolate shake': 'shake', 'frozen coke': 'frozenCoke', 'whopper combo': 'combo',
-      'chicken royal': 'chickenRoyal', 'chocolate brownie': 'brownie'
+      'chicken royal': 'chickenRoyal', 'chocolate brownie': 'brownie',
+      'cocacola': 'cocaCola', 'coca cola': 'cocaCola'
     };
     const token = getContentToken(item.name, tokens);
     const category = String(item.category || '').trim().toLowerCase();
     return {
+      name: token === 'cocaCola' ? 'Coca-Cola' : item.name,
       category: currentLanguage === 'vi' ? translate(`category.${category}`, item.category) : item.category,
-      description: currentLanguage === 'vi' && token
-        ? translate(`menu.vi.${token}`, item.description)
+      description: token
+        ? translate(`menu.${currentLanguage === 'vi' ? 'vi' : 'desc'}.${token}`, item.description)
         : item.description
     };
   }
