@@ -120,9 +120,25 @@
       font-size:1.06rem;
       white-space:nowrap;
     }
-    .brand .flame{
-      font-size:1.15rem;
-      filter:drop-shadow(0 0 12px rgba(242,166,35,.5));
+    .brand-mark{
+      position:relative;
+      display:block;
+      width:48px;
+      height:48px;
+      flex-shrink:0;
+      overflow:hidden;
+      border-radius:50%;
+      background:var(--charcoal);
+    }
+    .brand-mark img{
+      position:absolute;
+      top:50%;
+      left:50%;
+      width:auto;
+      max-width:none;
+      height:72px;
+      transform:translate(-50%,-50%);
+      mix-blend-mode:screen;
     }
     .nav-links{
       display:none;

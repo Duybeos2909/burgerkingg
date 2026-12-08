@@ -44,6 +44,15 @@
     font-size: .92rem;
   }
 
+  .brand-mark {
+    width: 38px;
+    height: 38px;
+  }
+
+  .brand-mark img {
+    height: 57px;
+  }
+
   .nav-inner > div {
     gap: 6px !important;
   }
