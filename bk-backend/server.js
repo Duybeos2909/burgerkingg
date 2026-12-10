@@ -2,6 +2,7 @@ import './config.js';
 import express from 'express';
 import cors from 'cors';
 import './db/database.js';
+import { connectMongoMenu, ensureMongoMenuCatalog } from './db/mongo.js';
 import { ensureDemoCustomer } from './db/ensure-demo-customer.js';
 import { ensureDemoCatalog } from './db/seed.js';
 import { ensureAdminAccount } from './db/ensure-admin-account.js';
@@ -60,6 +61,7 @@ ensureDemoCustomer()
   .then(async () => {
     await ensureAdminAccount();
     ensureDemoCatalog();
+    if (await connectMongoMenu()) await ensureMongoMenuCatalog();
     app.listen(PORT, () => console.log(`BK Backend running on port ${PORT}`));
   })
   .catch((error) => {

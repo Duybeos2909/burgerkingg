@@ -475,6 +475,8 @@
   <script>
     'use strict';
 
+    const CLOUDINARY_CLOUD_NAME = 'nb1sghnv';
+    const CLOUDINARY_UPLOAD_PRESET = 'burgerking_preset';
     const ADMIN_EMAIL = 'bduy.nina@gmail.com';
     const LOCAL_DEMO_HASH = '3b612c75a7b5048a435fb6ec81e52ff92d6d795a8b5a9c17070f6a63c97a53b2';
     const API_BASE = 'https://burgerking-backend.onrender.com/api';
@@ -539,6 +541,7 @@
     let sessionExpiryTimer=0;
     let menuExpiryTimer=0;
     let exchangeRateTimer=0;
+    let remoteMenuLoading=false;
 
     const $ = (selector, root=document) => root.querySelector(selector);
     const $$ = (selector, root=document) => [...root.querySelectorAll(selector)];
@@ -558,6 +561,21 @@
       return String(value ?? '').replace(/[&<>"']/g, character => ({
         '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
       })[character]);
+    }
+    function normalizeImageUrl(value){
+      if(typeof value!=='string')return '';
+      const image=value.trim();
+      if(/^https?:\/\/\S+$/i.test(image))return image;
+      return /^\.\/images\/[A-Za-z0-9._/-]+$/.test(image)&&!image.includes('..')?image:'';
+    }
+    function menuItemFromApi(raw,index=0){
+      if(!isPlainObject(raw))return null;
+      return normalizeMenuItem({
+        ...raw,
+        image:raw.image||raw.image_url||'',
+        available:typeof raw.available==='boolean'?raw.available:raw.is_available,
+        category:String(raw.category||'').toLowerCase()
+      },index);
     }
     function notifyStorageWarning(key, error){
       state.storageWarnings.push(key);
@@ -628,16 +646,23 @@
     function autoUnpublishExpiredMenuItems(){
       const now=Date.now();
       let changed=false;
+      const expiredItems=[];
       for(const item of state.menu){
         if(!item.expiresAt)continue;
         const expiresAt=Date.parse(item.expiresAt);
         if(Number.isFinite(expiresAt)&&now>=expiresAt&&item.available===true){
           item.available=false;
           item.active=false;
+          expiredItems.push(item);
           changed=true;
         }
       }
-      if(changed)saveMenu();
+      if(changed){
+        if(getAdminToken()){
+          Promise.all(expiredItems.map(item=>saveRemoteMenuItem(item)))
+            .catch(error=>toast(`Không thể đồng bộ trạng thái hết hạn: ${error.message}`,'error'));
+        }else saveMenu();
+      }
       return changed;
     }
     function isValidDateOnly(value){
@@ -664,9 +689,7 @@
       };
       if(raw.expiresAt===null)item.expiresAt=null;
       else if(typeof raw.expiresAt==='string'&&Number.isFinite(Date.parse(raw.expiresAt)))item.expiresAt=new Date(raw.expiresAt).toISOString();
-      if(typeof raw.image==='string'&&/^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(raw.image)&&raw.image.length<=3000000){
-        item.image=raw.image;
-      }
+      item.image=normalizeImageUrl(raw.image||raw.image_url);
       if(stock!==undefined)item.stock=stock;
       if(item.stock===0)item.available=false;
       return item;
@@ -737,6 +760,7 @@
       }else{
         state.menu=menuRecord.value.map(normalizeMenuItem).filter(Boolean);
         if(menuRecord.value.length!==state.menu.length)state.storageWarnings.push(`${STORAGE_KEYS.menu}:một số món lỗi`);
+        if(JSON.stringify(menuRecord.value)!==JSON.stringify(state.menu))writeStored(STORAGE_KEYS.menu,state.menu);
       }
       const orderRecord=readStored(STORAGE_KEYS.orders,[]);
       if(!Array.isArray(orderRecord.value)){
@@ -768,7 +792,13 @@
       }
       updateExchangeRateDisplay();
     }
-    function saveMenu(){return writeStored(STORAGE_KEYS.menu,state.menu)}
+    function saveMenu(){
+      if(getAdminToken()){
+        toast('Menu đang được quản lý trên backend; thay đổi chưa được đồng bộ.','error');
+        return false;
+      }
+      return writeStored(STORAGE_KEYS.menu,state.menu);
+    }
     function saveOrders(){return writeStored(STORAGE_KEYS.orders,state.orders)}
     function saveSettings(){return writeStored(STORAGE_KEYS.settings,state.settings)}
     function saveCoupons(){return writeStored(STORAGE_KEYS.coupons,state.coupons)}
@@ -861,11 +891,180 @@
       if(!response.ok)throw Object.assign(new Error(data.error||'Tài khoản này chưa được cấp quyền admin trên backend.'),{status:response.status});
       return data;
     }
-    function showAuthenticatedApp(){
+    async function loadRemoteMenu(){
+      const result=await adminApi('/menu/admin');
+      if(!Array.isArray(result.items))throw new TypeError('Backend trả về menu không đúng định dạng.');
+      state.menu=result.items.map(menuItemFromApi).filter(Boolean);
+    }
+    function menuItemToApi(item){
+      return {
+        name:item.name,
+        category:item.category,
+        price:item.price,
+        description:item.description,
+        calories:item.calories??null,
+        rating:item.rating,
+        image:normalizeImageUrl(item.image),
+        emoji:item.emoji,
+        color:item.color,
+        available:item.available,
+        stock:item.stock??null,
+        expiresAt:item.expiresAt||null,
+        active:item.active!==false,
+        is_featured:item.is_featured===true
+      };
+    }
+    async function saveRemoteMenuItem(item,isNew=false){
+      const path=isNew?'/menu':`/menu/${encodeURIComponent(item.id)}`;
+      const result=await adminApi(path,{
+        method:isNew?'POST':'PUT',
+        body:JSON.stringify(menuItemToApi(item))
+      });
+      const saved=menuItemFromApi(result.item);
+      if(!saved)throw new TypeError('Backend đã lưu nhưng trả về món ăn không hợp lệ.');
+      return saved;
+    }
+    async function replaceRemoteMenuItems(items){
+      const usedIds=new Set();
+      let nextId=1;
+      const payload=items.map((item,index)=>{
+        let id=safeInteger(item.id,1);
+        if(id===null||usedIds.has(id)){
+          while(usedIds.has(nextId))nextId++;
+          id=nextId++;
+        }
+        usedIds.add(id);
+        return {id,...menuItemToApi(item)};
+      });
+      const result=await adminApi('/menu/admin/replace',{
+        method:'PUT',
+        body:JSON.stringify(payload)
+      });
+      if(!Array.isArray(result.items))throw new TypeError('Backend trả về menu không đúng định dạng.');
+      return result.items.map(menuItemFromApi).filter(Boolean);
+    }
+    function updateMenuImagePreview(imageUrl){
+      const preview=$('#menu-image-preview');
+      if(!preview)return;
+      if(!imageUrl){
+        const placeholder=document.createElement('span');
+        placeholder.className='preview-placeholder';
+        placeholder.textContent='Dán URL ảnh hoặc chọn ảnh để tải lên Cloudinary';
+        preview.replaceChildren(placeholder);
+        return;
+      }
+      const image=document.createElement('img');
+      image.alt='Xem trước hình ảnh món ăn';
+      image.onerror=()=>{
+        const placeholder=document.createElement('span');
+        placeholder.className='preview-placeholder';
+        placeholder.textContent='Không tải được ảnh';
+        preview.replaceChildren(placeholder);
+      };
+      image.src=imageUrl;
+      preview.replaceChildren(image);
+    }
+    async function uploadMenuImage(input){
+      const file=input.files?.[0];
+      if(!file)return;
+      const form=$('#menu-form');
+      const status=$('#menu-image-status');
+      const urlInput=$('#menu-image-url');
+      const submit=form.querySelector('button[type="submit"]');
+      if(!file.type.toLowerCase().startsWith('image/')||file.type.toLowerCase()==='image/svg+xml'){
+        toast('Hãy chọn một tệp ảnh hợp lệ (không hỗ trợ SVG).','error');
+        input.value='';
+        return;
+      }
+      if(file.size>2*1024*1024){
+        toast('Hình ảnh phải nhỏ hơn hoặc bằng 2 MB.','error');
+        input.value='';
+        return;
+      }
+      if(CLOUDINARY_CLOUD_NAME==='YOUR_CLOUD_NAME'||CLOUDINARY_UPLOAD_PRESET==='YOUR_UPLOAD_PRESET'){
+        toast('Hãy cấu hình Cloudinary cloud name và unsigned upload preset trong admin.html trước khi tải ảnh.','error');
+        input.value='';
+        return;
+      }
+
+      form.dataset.uploading='true';
+      submit.disabled=true;
+      input.disabled=true;
+      status.textContent='Đang tải ảnh lên đám mây...';
+      try{
+        const uploadData=new FormData();
+        uploadData.append('file',file);
+        uploadData.append('upload_preset',CLOUDINARY_UPLOAD_PRESET);
+        const response=await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(CLOUDINARY_CLOUD_NAME)}/image/upload`,{
+          method:'POST',
+          body:uploadData
+        });
+        const result=await response.json().catch(()=>({}));
+        if(!response.ok)throw new Error(result.error?.message||`Cloudinary trả về lỗi ${response.status}.`);
+        const secureUrl=normalizeImageUrl(result.secure_url);
+        if(!secureUrl||!/^https:\/\//i.test(secureUrl))throw new Error('Cloudinary không trả về secure_url hợp lệ.');
+        urlInput.value=secureUrl;
+        form.dataset.imageUrl=secureUrl;
+        updateMenuImagePreview(secureUrl);
+        status.textContent='Ảnh đã tải lên Cloudinary.';
+      }catch(error){
+        console.error('Không thể tải ảnh lên Cloudinary.',error);
+        status.textContent='';
+        toast(`Không thể tải ảnh lên: ${error.message}`,'error');
+      }finally{
+        form.dataset.uploading='false';
+        submit.disabled=false;
+        input.disabled=false;
+        input.value='';
+      }
+    }
+    async function updateMenuAvailability(target){
+      const index=getIndex(target,state.menu);
+      if(index===null)return;
+      const item=state.menu[index];
+      const wasAvailable=item.available;
+      let available=target.checked;
+      if(item.stock===0){
+        target.checked=false;
+        toast('Món hết hàng chưa thể bật bán.','error');
+        return;
+      }
+      const expiresAt=item.expiresAt?Date.parse(item.expiresAt):NaN;
+      if(available&&Number.isFinite(expiresAt)&&Date.now()>=expiresAt){
+        available=false;
+        target.checked=false;
+        toast('Món này đã hết hạn sử dụng. Hãy cập nhật lại món ăn rồi thử lại.','error');
+      }
+      item.available=available;
+      item.active=available;
+      try{
+        if(getAdminToken())state.menu[index]=await saveRemoteMenuItem(item);
+        else if(!saveMenu())throw new Error('Không thể lưu menu vào trình duyệt.');
+        renderAll();
+        if(available===wasAvailable)return;
+        toast(available?'Đã bật bán món ăn.':'Đã tạm ngừng bán món ăn.','success');
+      }catch(error){
+        item.available=wasAvailable;
+        item.active=wasAvailable;
+        target.checked=wasAvailable;
+        console.error('Không thể cập nhật trạng thái món ăn.',error);
+        toast(`Không thể cập nhật trạng thái món: ${error.message}`,'error');
+      }
+    }
+    async function showAuthenticatedApp(){
       loginScreen.hidden=true;
       adminApp.hidden=false;
       scheduleSessionExpiry();
       loadState();
+      if(getAdminToken()){
+        try{
+          await loadRemoteMenu();
+        }catch(error){
+          console.error('Không thể tải menu từ MongoDB.',error);
+          state.menu=[];
+          toast(`Không thể tải menu đồng bộ: ${error.message}`,'error');
+        }
+      }
       autoUnpublishExpiredMenuItems();
       renderAll();
       renderNewOrderBadge();
@@ -1060,7 +1259,7 @@
         (!category||item.category===category)&&(!query||item.name.toLocaleLowerCase('vi').includes(query)));
       $('#menu-count').textContent=`${filtered.length} / ${state.menu.length} món`;
       $('#menu-table').innerHTML=filtered.length?filtered.map(({item,index})=>`<tr>
-        <td><span class="table-primary">${item.image?`<img class="menu-thumb" src="${escapeHTML(item.image)}" alt="">`:`<span aria-hidden="true">${escapeHTML(item.emoji)}</span> `}${escapeHTML(item.name)}</span><span class="table-secondary">${escapeHTML(item.description||'Chưa có mô tả')}</span></td>
+        <td><span class="table-primary">${item.image?`<img class="menu-thumb" src="${escapeHTML(item.image)}" alt="" onerror="this.onerror=null;this.replaceWith(document.createTextNode('🍔'))">`:`<span aria-hidden="true">${escapeHTML(item.emoji)}</span> `}${escapeHTML(item.name)}</span><span class="table-secondary">${escapeHTML(item.description||'Chưa có mô tả')}</span></td>
         <td>${CATEGORY_LABELS[item.category]}</td>
         <td class="money">${escapeHTML(formatPrice(item.price))}</td>
         <td>${item.stock===undefined?'<span class="stock-value">—</span><span class="table-secondary">Không theo dõi</span>':item.stock===0?'<span class="stock-value">0</span><span class="badge red">Hết hàng</span>':item.stock<LOW_STOCK_THRESHOLD?`<span class="stock-value">${item.stock}</span><span class="badge amber">Sắp hết</span>`:`<span class="stock-value">${item.stock}</span><span class="table-secondary">Đơn vị</span>`}</td>
@@ -1084,8 +1283,11 @@
           <div class="field span-2"><label for="menu-description">Mô tả</label><textarea id="menu-description" name="description" maxlength="1000">${escapeHTML(item.description)}</textarea></div>
           <div class="field span-2 image-upload">
             <label for="menu-image">Hình ảnh món ăn</label>
-            <input id="menu-image" name="image" type="file" accept="image/png,image/jpeg,image/webp,image/gif">
-            <div class="menu-image-preview" id="menu-image-preview">${item.image?`<img src="${escapeHTML(item.image)}" alt="Xem trước hình ảnh món ăn">`:'<span class="preview-placeholder">Chọn ảnh PNG, JPG, WEBP hoặc GIF<br>tối đa 2 MB</span>'}</div>
+            <label for="menu-image-url">Đường dẫn ảnh (tùy chọn)</label>
+            <input id="menu-image-url" name="imageUrl" type="url" maxlength="2048" placeholder="https://... hoặc ./images/ten-anh.jpg" value="${escapeHTML(item.image||'')}">
+            <input id="menu-image" name="imageFile" type="file" accept="image/*">
+            <p class="inline-hint" id="menu-image-status" role="status" aria-live="polite"></p>
+            <div class="menu-image-preview" id="menu-image-preview">${item.image?`<img src="${escapeHTML(item.image)}" alt="Xem trước hình ảnh món ăn" onerror="this.onerror=null;this.parentElement.innerHTML='<span class=&quot;preview-placeholder&quot;>Không tải được ảnh</span>'">`:'<span class="preview-placeholder">Dán URL ảnh hoặc chọn ảnh để tải lên Cloudinary</span>'}</div>
           </div>
           <div class="field"><label for="menu-stock">Tồn kho (để trống nếu không theo dõi)</label><input id="menu-stock" name="stock" type="number" min="0" max="10000000" step="1" value="${item.stock===undefined?'':escapeHTML(item.stock)}"></div>
           <div class="field"><label for="menu-shelf-life-days">Hạn sử dụng theo số ngày (tùy chọn)</label><input id="menu-shelf-life-days" name="shelfLifeDays" type="number" min="0.01" max="36500" step="0.01" placeholder="Ví dụ: 2"></div>
@@ -1096,10 +1298,10 @@
           <div class="dialog-actions span-2"><button type="button" class="button button-outline" data-action="dialog-close">Hủy</button><button type="submit" class="button button-primary">Lưu món</button></div>
         </form>`);
       $('#menu-form').dataset.editIndex=index===null?'':String(index);
-        $('#menu-form').dataset.imageData=typeof item.image==='string'?item.image:'';
+      $('#menu-form').dataset.imageUrl=normalizeImageUrl(item.image);
       $('#menu-name').focus();
     }
-    function saveMenuForm(form){
+    async function saveMenuForm(form){
       const data=new FormData(form);
       const name=String(data.get('name')||'').trim();
       const category=String(data.get('category')||'');
@@ -1113,6 +1315,17 @@
       const editIndex=form.dataset.editIndex===''?null:Number(form.dataset.editIndex);
       const error=$('#menu-form-error');
       error.textContent='';
+      if(form.dataset.uploading==='true'){
+        error.textContent='Vui lòng đợi tải ảnh lên hoàn tất.';
+        return;
+      }
+      const imageInput=$('#menu-image-url');
+      const image=normalizeImageUrl(imageInput.value);
+      if(imageInput.value.trim()&&!image){
+        error.textContent='Nhập URL ảnh HTTP(S) hợp lệ hoặc đường dẫn ./images/...';
+        imageInput.focus();
+        return;
+      }
       if(!name||name.length>120||!CATEGORIES.includes(category)||!Number.isFinite(price)||price<0||price>10000||!Number.isFinite(rating)||rating<0||rating>5||!COLOR_PRESETS.includes(String(data.get('color')))||(stockText!==''&&stock===null)||(shelfLifeDays!==null&&(!Number.isFinite(shelfLifeDays)||shelfLifeDays<=0||shelfLifeDays>36500))||(expiresAtText&&!Number.isFinite(Date.parse(expiresAtText)))){
         error.textContent='Kiểm tra lại tên, danh mục, giá, đánh giá và tồn kho.';
         return;
@@ -1133,12 +1346,23 @@
         description:String(data.get('description')||'').trim().slice(0,1000),
         available:stock===0?false:form.elements.available.checked,
         expiresAt,
-        active:stock===0?false:form.elements.available.checked
+        active:stock===0?false:form.elements.available.checked,
+        image
       };
-      if(form.dataset.imageData)item.image=form.dataset.imageData;
       if(stock!==undefined)item.stock=stock;
-      if(editIndex===null)state.menu.unshift(item);else state.menu[editIndex]=item;
-      if(!saveMenu())return;
+      if(getAdminToken()){
+        try{
+          const saved=await saveRemoteMenuItem(item,editIndex===null);
+          if(editIndex===null)state.menu.unshift(saved);else state.menu[editIndex]=saved;
+        }catch(saveError){
+          console.error('Không thể lưu món ăn lên backend.',saveError);
+          error.textContent=`Không thể lưu menu: ${saveError.message}`;
+          return;
+        }
+      }else{
+        if(editIndex===null)state.menu.unshift(item);else state.menu[editIndex]=item;
+        if(!saveMenu())return;
+      }
       closeDialog();renderAll();toast(editIndex===null?'Đã thêm món mới.':'Đã cập nhật món ăn.','success');
     }
     function nextMenuId(){
@@ -1434,10 +1658,21 @@
         $('#backup-file').value='';
       }
     }
-    function commitImport(){
+    async function commitImport(){
       const backup=state.pendingImport;
       if(!backup)return;
-      const keys=[STORAGE_KEYS.menu,STORAGE_KEYS.orders,STORAGE_KEYS.settings,STORAGE_KEYS.coupons];
+      if(getAdminToken()){
+        try{
+          backup.menu=await replaceRemoteMenuItems(backup.menu);
+        }catch(error){
+          console.error('Không thể nhập menu vào MongoDB.',error);
+          state.pendingImport=null;
+          closeDialog();
+          toast(`Không thể đồng bộ menu trong bản sao lưu: ${error.message}`,'error');
+          return;
+        }
+      }
+      const keys=[...(getAdminToken()?[]:[STORAGE_KEYS.menu]),STORAGE_KEYS.orders,STORAGE_KEYS.settings,STORAGE_KEYS.coupons];
       const previous=new Map();
       try{
         for(const key of keys)previous.set(key,localStorage.getItem(key));
@@ -1483,13 +1718,19 @@
       showDialog(title,`<p>${escapeHTML(message)}</p><div class="dialog-actions"><button type="button" class="button button-outline" data-action="confirm-cancel">Quay lại</button><button type="button" class="button button-danger" data-action="confirm-yes">Xác nhận</button></div>`);
       $('[data-action="confirm-cancel"]',dialog).focus();
     }
-    function confirmPendingAction(){
+    async function confirmPendingAction(){
       const pending=state.pendingConfirmation;
       state.pendingConfirmation=null;
       if(!pending)return;
       const index=pending.index;
       if(pending.action==='menu-delete'&&Number.isInteger(index)&&state.menu[index]){
-        state.menu.splice(index,1);if(saveMenu()){closeDialog();renderAll();toast('Đã xóa món ăn.','success')}
+        const item=state.menu[index];
+        try{
+          if(getAdminToken())await adminApi(`/menu/${encodeURIComponent(item.id)}`,{method:'DELETE'});
+          state.menu.splice(index,1);
+          if(!getAdminToken()&&!saveMenu())return;
+          closeDialog();renderAll();toast('Đã xóa món ăn.','success');
+        }catch(error){console.error('Không thể xóa món khỏi menu backend.',error);toast(`Không thể xóa món: ${error.message}`,'error')}
       }else if(pending.action==='order-delete'&&Number.isInteger(index)&&state.orders[index]){
         state.orders.splice(index,1);if(saveOrders()){closeDialog();renderAll();renderNewOrderBadge();toast('Đã xóa đơn hàng.','success')}
       }else if(pending.action==='coupon-delete'&&Number.isInteger(index)&&state.coupons[index]){
@@ -1500,9 +1741,14 @@
       }else if(pending.action==='orders-clear'){
         state.orders=[];if(saveOrders()){closeDialog();renderAll();renderNewOrderBadge();toast('Đã xóa toàn bộ đơn hàng.','success')}
       }else if(pending.action==='menu-restore'){
-        state.menu=clone(DEFAULT_MENU);if(saveMenu()){closeDialog();renderAll();toast('Đã khôi phục menu mặc định.','success')}
+        try{
+          const restored=clone(DEFAULT_MENU);
+          state.menu=getAdminToken()?await replaceRemoteMenuItems(restored):restored;
+          if(!getAdminToken()&&!saveMenu())return;
+          closeDialog();renderAll();toast('Đã khôi phục menu mặc định.','success');
+        }catch(error){console.error('Không thể khôi phục menu trên backend.',error);toast(`Không thể khôi phục menu: ${error.message}`,'error')}
       }else if(pending.action==='import'){
-        commitImport();
+        await commitImport();
       }
     }
     function printKitchen(index){
@@ -1660,22 +1906,7 @@
     document.addEventListener('change',event=>{
       const target=event.target;
       if(target.matches('[data-action="menu-toggle"]')){
-        const index=getIndex(target,state.menu);
-        if(index===null)return;
-        if(state.menu[index].stock===0){target.checked=false;toast('Món hết hàng chưa thể bật bán.','error');return}
-        const expiresAt=state.menu[index].expiresAt?Date.parse(state.menu[index].expiresAt):NaN;
-        if(target.checked&&Number.isFinite(expiresAt)&&Date.now()>=expiresAt){
-          target.checked=false;
-          state.menu[index].available=false;
-          state.menu[index].active=false;
-          saveMenu();
-          toast('Món này đã hết hạn sử dụng. Hãy cập nhật lại món ăn rồi thử lại.','error');
-          renderMenu();
-          return;
-        }
-        state.menu[index].available=target.checked;
-        state.menu[index].active=target.checked;
-        if(saveMenu()){renderAll();toast(target.checked?'Đã bật bán món ăn.':'Đã tạm ngừng bán món ăn.','success')}
+        updateMenuAvailability(target);
       }else if(target.matches('[data-action="coupon-toggle"]')){
         const index=getIndex(target,state.coupons);if(index===null)return;
         state.coupons[index].enabled=target.checked;
@@ -1685,31 +1916,16 @@
       }else if(target.id==='backup-file'){
         readBackupFile(target.files?.[0]);
       }else if(target.id==='menu-image'){
-        const file=target.files?.[0];
-        if(!file)return;
-        if(!/^image\/(?:png|jpeg|webp|gif)$/.test(file.type)){
-          toast('Chỉ hỗ trợ ảnh PNG, JPG, WEBP hoặc GIF.','error');
-          target.value='';
-          return;
-        }
-        if(file.size>2*1024*1024){
-          toast('Hình ảnh phải nhỏ hơn hoặc bằng 2 MB.','error');
-          target.value='';
-          return;
-        }
-        const reader=new FileReader();
-        reader.onload=()=>{
-          const dataUrl=String(reader.result||'');
-          if(!/^data:image\/(?:png|jpeg|webp|gif);base64,/i.test(dataUrl)){
-            toast('Không thể đọc hình ảnh này.','error');
-            return;
-          }
-          const form=$('#menu-form');
-          form.dataset.imageData=dataUrl;
-          $('#menu-image-preview').innerHTML=`<img src="${escapeHTML(dataUrl)}" alt="Xem trước hình ảnh món ăn">`;
-        };
-        reader.onerror=()=>toast('Không thể đọc tệp hình ảnh.','error');
-        reader.readAsDataURL(file);
+        uploadMenuImage(target);
+      }
+    });
+    document.addEventListener('input',event=>{
+      if(event.target.id==='menu-image-url'){
+        const input=event.target;
+        const image=normalizeImageUrl(input.value);
+        const form=$('#menu-form');
+        if(form)form.dataset.imageUrl=image;
+        updateMenuImagePreview(image);
       }
     });
     document.addEventListener('submit',event=>{

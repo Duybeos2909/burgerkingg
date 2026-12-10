@@ -1,15 +1,17 @@
 # BK Backend
 
-Node.js + Express + SQLite backend for the Burger King website.
+Node.js + Express backend for the Burger King website. Menu items use MongoDB when `MONGODB_URI` is configured; SQLite continues to support carts and orders.
 
 ## Setup
+
+Use Node.js 20.19.0 or newer.
 
 1. Install dependencies
    npm install
 
 2. Create environment file
    cp .env.example .env
-   # Edit .env and set JWT_SECRET to a random long string
+   # Set JWT_SECRET and MONGODB_URI in .env
 
 3. Seed the database
    npm run seed
@@ -18,6 +20,13 @@ Node.js + Express + SQLite backend for the Burger King website.
    npm run dev
 
 Server runs on http://localhost:3001
+
+## Menu images and MongoDB
+
+- Create a MongoDB database and set its connection string as `MONGODB_URI`. The first startup imports the existing SQLite menu if the MongoDB `MenuItem` collection is empty.
+- Set `MONGODB_URI` in the Render service environment to enable MongoDB-backed menu reads and writes. Without it, public menu reads fall back to SQLite and admin menu writes are unavailable.
+- In `admin.html`, replace `YOUR_CLOUD_NAME` and `YOUR_UPLOAD_PRESET` with the Cloudinary cloud name and an unsigned image upload preset. Do not put database credentials or Cloudinary API secrets in the client.
+- Uploaded menu images are saved as Cloudinary `secure_url` values in MongoDB. Existing SQLite tables are updated as a compatibility mirror for cart and order operations.
 
 ## API Base URL
 http://localhost:3001/api
