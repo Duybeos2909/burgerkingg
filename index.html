@@ -3423,17 +3423,7 @@
         : t('coupon.applied');
     }
 
-    function requireSignInForOrdering() {
-      if (authToken && currentUser) return false;
-
-      window.alert(t('order.signInRequired'));
-      document.getElementById('rewards').scrollIntoView({ behavior: 'smooth', block: 'start' });
-      return true;
-    }
-
     async function addToCart(menuItemId) {
-      if (requireSignInForOrdering()) return;
-
       const item = menuItems.find((entry) => Number(entry.id) === Number(menuItemId));
       if (!item || item.available === false) return;
 
@@ -3728,7 +3718,11 @@
             !Number.isSafeInteger(qty) || qty < 1 || !Number.isSafeInteger(lineTotalCents)) {
           throw new Error(t('checkout.invalidCart'));
         }
-        return { name, unitPriceCents, qty, lineTotalCents };
+        const menuItemId = Number(item.menu_item_id);
+        if (!Number.isSafeInteger(menuItemId) || menuItemId < 1) {
+          throw new Error(t('checkout.invalidCart'));
+        }
+        return { menu_item_id: menuItemId, name, unitPriceCents, qty, lineTotalCents };
       });
     }
 
@@ -3901,6 +3895,12 @@
       checkoutSubmitError.hidden = !key;
     }
 
+    function setCheckoutSubmitErrorMessage(message) {
+      checkoutSubmitErrorKey = '';
+      checkoutSubmitError.textContent = String(message || '');
+      checkoutSubmitError.hidden = !message;
+    }
+
     function validateCheckoutEmail() {
       checkoutEmailInput.value = checkoutEmailInput.value.trim();
       if (!checkoutEmailInput.value) {
@@ -3966,23 +3966,6 @@
       checkoutBtn.focus();
     }
 
-    function saveOrder(order) {
-      try {
-        const storedOrders = localStorage.getItem('bk_orders');
-        const previousOrders = storedOrders ? JSON.parse(storedOrders) : [];
-        if (!Array.isArray(previousOrders)) throw new TypeError('Stored orders must be an array.');
-        sessionStorage.setItem('bk_last_order', JSON.stringify(order));
-        localStorage.setItem('bk_orders', JSON.stringify([
-          order,
-          ...previousOrders.filter((savedOrder) => savedOrder && savedOrder.id !== order.id)
-        ]));
-        // TODO: Replace local persistence with the backend order API integration.
-      } catch (error) {
-        console.error('Could not save order locally.', error);
-        throw error;
-      }
-    }
-
     function createOrder(email, name, orderId) {
       const items = getOrderItemsFromCart();
       if (!items.length) throw new Error(t('checkout.invalidCart'));
@@ -4016,6 +3999,11 @@
         lang: i18n.getLanguage() === 'vi' ? 'vi' : 'en',
         customer: { name: name.trim(), email: email.trim() },
         items,
+        storeId: selectedStoreId && Number.isSafeInteger(Number(selectedStoreId))
+          ? Number(selectedStoreId)
+          : null,
+        orderType: 'pickup',
+        promoCode: activePromoCode.trim().toUpperCase(),
         totals: {
           itemCount,
           subtotalCents,
@@ -4032,7 +4020,6 @@
         return;
       }
       checkoutEmptyMessage.hidden = true;
-      if (requireSignInForOrdering()) return;
       openCheckoutModal();
     }
 
@@ -4063,20 +4050,24 @@
       checkoutBackBtn.disabled = true;
       checkoutBackStep2Btn.disabled = true;
       checkoutBackStep3Btn.disabled = true;
-      let failureKey = 'checkout.saveFailed';
       try {
         const order = createOrder(checkoutEmailInput.value, checkoutNameInput.value, checkoutOrderId);
-        saveOrder(order);
-        if (authToken) {
-          try {
-            await apiFetch('/cart/clear', { method: 'DELETE' });
-          } catch (error) {
-            failureKey = 'checkout.cartClearFailed';
-            throw error;
-          }
+        const result = await apiFetch('/orders', {
+          method: 'POST',
+          body: JSON.stringify(order)
+        });
+        const savedOrder = result.order || order;
+        try {
+          sessionStorage.setItem('bk_last_order', JSON.stringify(savedOrder));
+        } catch (error) {
+          console.error('Order saved but its receipt could not be cached for this tab.', error);
+          throw new Error(`Đơn ${order.id} đã được lưu, nhưng không thể mở biên nhận. Hãy lưu lại mã đơn.`);
         }
         cart = [];
-        saveGuestCart();
+        if (!authToken) {
+          try { saveGuestCart(); }
+          catch (error) { console.error('Could not clear the guest cart after order creation.', error); }
+        }
         updateCartUI();
         isSubmittingOrder = false;
         closeCheckoutModal();
@@ -4090,9 +4081,12 @@
         checkoutBackBtn.disabled = false;
         checkoutBackStep2Btn.disabled = false;
         checkoutBackStep3Btn.disabled = false;
-        setCheckoutSubmitError(error.message === t('checkout.invalidCart')
-          ? 'checkout.invalidCart'
-          : failureKey);
+        if (error.message === t('checkout.invalidCart')) {
+          setCheckoutSubmitError('checkout.invalidCart');
+        } else {
+          const prefix = i18n.getLanguage() === 'vi' ? 'Không thể lưu đơn hàng' : 'Could not save your order';
+          setCheckoutSubmitErrorMessage(`${prefix}: ${error.message || 'Unknown error'}`);
+        }
       }
     }
 
@@ -4450,10 +4444,6 @@
     }
 
     window.addEventListener('storage', (event) => {
-      if (event.key === 'bk_orders' && authToken) {
-        Promise.all([loadMe(), loadRewardsProfile()])
-          .catch((error) => console.error('Could not refresh Rewards after an order payment update.', error));
-      }
       if (event.key !== STORAGE_KEYS.coupons && event.key !== null) return;
       refreshAdminCoupons();
     });

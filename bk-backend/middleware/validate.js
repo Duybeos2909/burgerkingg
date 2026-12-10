@@ -5,11 +5,12 @@ export function validate(schema, source = 'body') {
       req[source] = parsed;
       next();
     } catch (error) {
-      error.status = 400;
-      if (error.issues) {
-        error.message = error.issues.map((issue) => `${issue.path.join('.') || source}: ${issue.message}`).join(', ');
-      }
-      next(error);
+      const message = error.issues
+        ? error.issues.map((issue) => `${issue.path.join('.') || source}: ${issue.message}`).join(', ')
+        : error.message;
+      const validationError = new Error(message || 'Invalid request data.');
+      validationError.status = 400;
+      next(validationError);
     }
   };
 }

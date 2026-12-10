@@ -327,7 +327,7 @@
         <button class="nav-link" type="button" data-view="coupons"><span class="nav-icon" aria-hidden="true">％</span><span class="nav-label">Mã giảm giá</span></button>
         <button class="nav-link" type="button" data-view="settings"><span class="nav-icon" aria-hidden="true">⚙</span><span class="nav-label">Cài đặt</span></button>
       </nav>
-      <div class="sidebar-foot">Dữ liệu đang lưu trong trình duyệt này.<br>Không đồng bộ sang thiết bị khác.</div>
+      <div class="sidebar-foot">Đơn hàng và menu quản lý qua backend MongoDB.</div>
     </aside>
 
     <div class="main-panel">
@@ -387,7 +387,10 @@
         <section class="view" id="view-orders" aria-labelledby="page-title" hidden>
           <div class="view-head">
             <div><h2>Đơn hàng</h2><p>Đối chiếu sao kê và cập nhật tiến độ xử lý.</p></div>
-            <button type="button" class="button button-outline" data-action="orders-export">↓ Xuất CSV</button>
+            <div class="exchange-actions">
+              <button type="button" class="button button-outline" data-action="orders-refresh">↻ Làm mới</button>
+              <button type="button" class="button button-outline" data-action="orders-export">↓ Xuất CSV</button>
+            </div>
           </div>
           <div class="toolbar">
             <input id="order-search" type="search" placeholder="Tìm mã đơn, email hoặc tên..." aria-label="Tìm đơn hàng">
@@ -396,6 +399,7 @@
               <option value="">Mọi trạng thái tiền</option><option value="unverified">Chờ xác nhận tiền</option><option value="verified">Đã nhận tiền</option>
             </select>
           </div>
+          <p class="inline-hint" id="orders-sync-status" role="status" aria-live="polite"></p>
           <div class="table-card"><div class="table-scroll">
             <table><thead><tr><th>Mã đơn</th><th>Khách hàng</th><th>Thời gian</th><th>Tổng</th><th>Trạng thái</th><th>Thanh toán</th><th>Thao tác</th></tr></thead><tbody id="orders-table"></tbody></table>
           </div></div>
@@ -540,6 +544,8 @@
     };
     let sessionExpiryTimer=0;
     let menuExpiryTimer=0;
+    let ordersRefreshTimer=0;
+    let ordersRefreshInProgress=false;
     let exchangeRateTimer=0;
     let remoteMenuLoading=false;
 
@@ -762,13 +768,17 @@
         if(menuRecord.value.length!==state.menu.length)state.storageWarnings.push(`${STORAGE_KEYS.menu}:một số món lỗi`);
         if(JSON.stringify(menuRecord.value)!==JSON.stringify(state.menu))writeStored(STORAGE_KEYS.menu,state.menu);
       }
-      const orderRecord=readStored(STORAGE_KEYS.orders,[]);
-      if(!Array.isArray(orderRecord.value)){
-        notifyStorageWarning(STORAGE_KEYS.orders,new TypeError('Đơn hàng phải là một mảng.'));
+      if(getAdminToken()){
         state.orders=[];
       }else{
-        state.orders=orderRecord.value.map(normalizeOrder).filter(Boolean);
-        if(orderRecord.value.length!==state.orders.length)state.storageWarnings.push(`${STORAGE_KEYS.orders}:một số đơn lỗi`);
+        const orderRecord=readStored(STORAGE_KEYS.orders,[]);
+        if(!Array.isArray(orderRecord.value)){
+          notifyStorageWarning(STORAGE_KEYS.orders,new TypeError('Đơn hàng phải là một mảng.'));
+          state.orders=[];
+        }else{
+          state.orders=orderRecord.value.map(normalizeOrder).filter(Boolean);
+          if(orderRecord.value.length!==state.orders.length)state.storageWarnings.push(`${STORAGE_KEYS.orders}:một số đơn lỗi`);
+        }
       }
       const settingsRecord=readStored(STORAGE_KEYS.settings,{usdToVnd:25000});
       const sharedRateRecord=readStored(EXCHANGE_RATE_KEY,{});
@@ -799,7 +809,13 @@
       }
       return writeStored(STORAGE_KEYS.menu,state.menu);
     }
-    function saveOrders(){return writeStored(STORAGE_KEYS.orders,state.orders)}
+    function saveOrders(){
+      if(getAdminToken()){
+        console.error('Authenticated admin orders must be persisted through the backend.');
+        return false;
+      }
+      return writeStored(STORAGE_KEYS.orders,state.orders);
+    }
     function saveSettings(){return writeStored(STORAGE_KEYS.settings,state.settings)}
     function saveCoupons(){return writeStored(STORAGE_KEYS.coupons,state.coupons)}
     function formatExchangeRate(rate){return new Intl.NumberFormat('vi-VN',{maximumFractionDigits:0}).format(rate)}
@@ -882,7 +898,10 @@
       if(options.body&&!headers['Content-Type'])headers['Content-Type']='application/json';
       const response=await fetch(`${API_BASE}${path}`,{...options,headers});
       const data=await response.json().catch(()=>({}));
-      if(!response.ok)throw new Error(data.error||data.message||`Lỗi backend (${response.status}).`);
+      if(!response.ok)throw Object.assign(
+        new Error(data.error||data.message||`Lỗi backend (${response.status}).`),
+        {status:response.status}
+      );
       return data;
     }
     async function validateAdminToken(token){
@@ -895,6 +914,51 @@
       const result=await adminApi('/menu/admin');
       if(!Array.isArray(result.items))throw new TypeError('Backend trả về menu không đúng định dạng.');
       state.menu=result.items.map(menuItemFromApi).filter(Boolean);
+    }
+    async function loadRemoteOrders({quiet=false}={}){
+      if(!getAdminToken()||ordersRefreshInProgress)return;
+      ordersRefreshInProgress=true;
+      const status=$('#orders-sync-status');
+      const refreshButton=$('[data-action="orders-refresh"]');
+      if(status)status.textContent='Đang đồng bộ đơn hàng từ MongoDB...';
+      if(refreshButton)refreshButton.disabled=true;
+      try{
+        const result=await adminApi('/orders/admin');
+        if(!Array.isArray(result.orders))throw new TypeError('Backend trả về danh sách đơn hàng không hợp lệ.');
+        state.orders=result.orders.map(normalizeOrder).filter(Boolean);
+        renderAll();
+        renderNewOrderBadge();
+        if(status)status.textContent=`Đã đồng bộ ${state.orders.length} đơn hàng lúc ${new Date().toLocaleTimeString('vi-VN')}.`;
+        return true;
+      }catch(error){
+        console.error('Không thể tải đơn hàng từ MongoDB.',error);
+        if(status)status.textContent=`Không thể đồng bộ đơn hàng: ${error.message}`;
+        if(error.status===401||error.status===403){
+          toast('Phiên Admin đã hết hạn hoặc không còn quyền. Vui lòng đăng nhập lại.','error');
+          logout();
+        }else if(!quiet){
+          toast(`Không thể tải đơn hàng: ${error.message}`,'error');
+        }
+        return false;
+      }finally{
+        ordersRefreshInProgress=false;
+        if(refreshButton)refreshButton.disabled=false;
+      }
+    }
+    function handleAdminAuthFailure(error){
+      if(error.status!==401&&error.status!==403)return false;
+      toast('Phiên Admin đã hết hạn hoặc không còn quyền. Vui lòng đăng nhập lại.','error');
+      logout();
+      return true;
+    }
+    async function saveRemoteOrderPatch(order,path,body){
+      const result=await adminApi(`/orders/${encodeURIComponent(order.id)}${path}`,{
+        method:'PATCH',
+        body:JSON.stringify(body)
+      });
+      const saved=normalizeOrder(result.order);
+      if(!saved)throw new TypeError('Backend trả về đơn hàng không hợp lệ.');
+      return saved;
     }
     function menuItemToApi(item){
       return {
@@ -1064,6 +1128,8 @@
           state.menu=[];
           toast(`Không thể tải menu đồng bộ: ${error.message}`,'error');
         }
+        await loadRemoteOrders();
+        if(adminApp.hidden)return;
       }
       autoUnpublishExpiredMenuItems();
       renderAll();
@@ -1084,11 +1150,16 @@
       },MENU_EXPIRY_CHECK_MS);
       window.clearInterval(exchangeRateTimer);
       exchangeRateTimer=window.setInterval(()=>refreshMarketExchangeRate(false),EXCHANGE_REFRESH_MS);
+      window.clearInterval(ordersRefreshTimer);
+      ordersRefreshTimer=getAdminToken()
+        ?window.setInterval(()=>loadRemoteOrders({quiet:true}),10000)
+        :0;
       if(state.storageWarnings.length)toast('Một số dữ liệu lưu bị thiếu hoặc sai định dạng; trang đã dùng giá trị an toàn để tiếp tục.','error');
     }
     function logout(){
       window.clearTimeout(sessionExpiryTimer);
       window.clearInterval(menuExpiryTimer);
+      window.clearInterval(ordersRefreshTimer);
       window.clearInterval(exchangeRateTimer);
       try{sessionStorage.removeItem(SESSION_KEY)}catch(error){console.error('Không thể xóa phiên đăng nhập.',error)}
       adminApp.hidden=true;
@@ -1672,12 +1743,15 @@
           return;
         }
       }
-      const keys=[...(getAdminToken()?[]:[STORAGE_KEYS.menu]),STORAGE_KEYS.orders,STORAGE_KEYS.settings,STORAGE_KEYS.coupons];
+      const authenticated=Boolean(getAdminToken());
+      const keys=[...(authenticated?[]:[STORAGE_KEYS.menu,STORAGE_KEYS.orders]),STORAGE_KEYS.settings,STORAGE_KEYS.coupons];
       const previous=new Map();
       try{
         for(const key of keys)previous.set(key,localStorage.getItem(key));
-        localStorage.setItem(STORAGE_KEYS.menu,JSON.stringify(backup.menu));
-        localStorage.setItem(STORAGE_KEYS.orders,JSON.stringify(backup.orders));
+        if(!authenticated){
+          localStorage.setItem(STORAGE_KEYS.menu,JSON.stringify(backup.menu));
+          localStorage.setItem(STORAGE_KEYS.orders,JSON.stringify(backup.orders));
+        }
         localStorage.setItem(STORAGE_KEYS.settings,JSON.stringify(backup.settings));
         localStorage.setItem(STORAGE_KEYS.coupons,JSON.stringify(backup.coupons));
       }catch(error){
@@ -1690,12 +1764,19 @@
         closeDialog();toast('Không thể ghi bản sao lưu vào trình duyệt. Dữ liệu cũ đã được giữ lại nếu có thể.','error');
         return;
       }
-      state.menu=backup.menu;state.orders=backup.orders;state.settings=backup.settings;state.coupons=backup.coupons;
+      state.menu=backup.menu;
+      if(!authenticated)state.orders=backup.orders;
+      state.settings=backup.settings;state.coupons=backup.coupons;
       state.pendingImport=null;
       updateExchangeRateDisplay();
-      closeDialog();renderAll();renderNewOrderBadge();toast('Đã nhập bản sao lưu.','success');
+      closeDialog();renderAll();renderNewOrderBadge();
+      toast(authenticated?'Đã nhập bản sao lưu; đơn MongoDB được giữ nguyên.':'Đã nhập bản sao lưu.','success');
     }
     function createDemoOrder(){
+      if(getAdminToken()){
+        toast('Đơn demo chỉ khả dụng trong chế độ cục bộ.','error');
+        return;
+      }
       if(!state.menu.length){toast('Hãy thêm ít nhất một món trước khi tạo đơn demo.','error');return}
       const item=state.menu[0];
       const qty=2;
@@ -1732,14 +1813,33 @@
           closeDialog();renderAll();toast('Đã xóa món ăn.','success');
         }catch(error){console.error('Không thể xóa món khỏi menu backend.',error);toast(`Không thể xóa món: ${error.message}`,'error')}
       }else if(pending.action==='order-delete'&&Number.isInteger(index)&&state.orders[index]){
-        state.orders.splice(index,1);if(saveOrders()){closeDialog();renderAll();renderNewOrderBadge();toast('Đã xóa đơn hàng.','success')}
+        const order=state.orders[index];
+        try{
+          if(getAdminToken())await adminApi(`/orders/${encodeURIComponent(order.id)}`,{method:'DELETE'});
+          state.orders.splice(index,1);
+          if(!getAdminToken()&&!saveOrders())return;
+          closeDialog();renderAll();renderNewOrderBadge();toast('Đã xóa đơn hàng.','success');
+        }catch(error){
+          if(!handleAdminAuthFailure(error))toast(`Không thể xóa đơn hàng: ${error.message}`,'error');
+        }
       }else if(pending.action==='coupon-delete'&&Number.isInteger(index)&&state.coupons[index]){
         state.coupons.splice(index,1);if(saveCoupons()){closeDialog();renderAll();toast('Đã xóa mã giảm giá.','success')}
       }else if(pending.action==='demo-delete'){
+        if(getAdminToken()){
+          toast('Đơn demo chỉ khả dụng trong chế độ cục bộ.','error');
+          return;
+        }
         const before=state.orders.length;state.orders=state.orders.filter(order=>!order.demo);
         if(saveOrders()){closeDialog();renderAll();renderNewOrderBadge();toast(`Đã xóa ${before-state.orders.length} đơn demo.`,'success')}
       }else if(pending.action==='orders-clear'){
-        state.orders=[];if(saveOrders()){closeDialog();renderAll();renderNewOrderBadge();toast('Đã xóa toàn bộ đơn hàng.','success')}
+        try{
+          if(getAdminToken())await adminApi('/orders/admin/all',{method:'DELETE'});
+          state.orders=[];
+          if(!getAdminToken()&&!saveOrders())return;
+          closeDialog();renderAll();renderNewOrderBadge();toast('Đã xóa toàn bộ đơn hàng.','success');
+        }catch(error){
+          if(!handleAdminAuthFailure(error))toast(`Không thể xóa đơn hàng: ${error.message}`,'error');
+        }
       }else if(pending.action==='menu-restore'){
         try{
           const restored=clone(DEFAULT_MENU);
@@ -1773,7 +1873,10 @@
         if(active)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');
       });
       $('#page-title').textContent=VIEW_TITLES[name];
-      if(name==='orders'){markOrdersSeen();renderOrders();renderAttention()}
+      if(name==='orders'){
+        markOrdersSeen();renderOrders();renderAttention();
+        if(getAdminToken())loadRemoteOrders({quiet:true});
+      }
     }
     function showDialog(title,content){
       dialogTitle.textContent=title;
@@ -1796,24 +1899,44 @@
       const index=getIndex(element,state.orders);
       if(index===null||!ORDER_STATUSES.includes(element.value))return;
       const shouldReopen=dialog.open&&dialogTitle.textContent.startsWith('Chi tiết');
-      const wasPaid=state.orders[index].paymentStatus==='verified';
-      state.orders[index].status=element.value;
-      if(saveOrders()){
+      const order=state.orders[index];
+      const previousStatus=order.status;
+      const wasPaid=order.paymentStatus==='verified';
+      try{
+        if(getAdminToken()){
+          state.orders[index]=await saveRemoteOrderPatch(order,'/status',{status:element.value});
+        }else{
+          order.status=element.value;
+          if(!saveOrders())throw new Error('Không thể lưu trạng thái đơn hàng.');
+        }
         if(wasPaid)await syncOrderPoints(state.orders[index]);
         renderAll();renderNewOrderBadge();
         if(shouldReopen)openOrderDetails(index);
         toast('Đã cập nhật trạng thái đơn.','success');
+      }catch(error){
+        if(!handleAdminAuthFailure(error))toast(`Không thể cập nhật đơn hàng: ${error.message}`,'error');
+        if(state.orders[index])state.orders[index].status=previousStatus;
+        element.value=previousStatus;
       }
+    }
+    async function persistOrderPoints(order){
+      if(getAdminToken()){
+        const saved=await saveRemoteOrderPatch(order,'/points',{
+          pointsSyncStatus:order.pointsSyncStatus,
+          pointsEarned:order.pointsEarned||0
+        });
+        Object.assign(order,saved);
+      }else saveOrders();
     }
     async function syncOrderPoints(order,showResult=false){
       if(order.demo||!order.customer.email){
         order.pointsSyncStatus='not-applicable';
-        saveOrders();
+        await persistOrderPoints(order);
         return;
       }
       if(!getAdminToken()){
         order.pointsSyncStatus='local-only';
-        saveOrders();
+        await persistOrderPoints(order);
         if(showResult)toast('Đang dùng demo local; điểm chưa thể đồng bộ vào tài khoản backend.','error');
         return;
       }
@@ -1846,7 +1969,13 @@
         order.pointsSyncStatus='pending';
         if(showResult)toast(`Trạng thái thanh toán đã lưu, nhưng chưa đồng bộ được điểm: ${error.message}`,'error');
       }
-      saveOrders();
+      try{
+        await persistOrderPoints(order);
+      }catch(error){
+        console.error('Không thể lưu trạng thái đồng bộ điểm trên backend.',error);
+        if(handleAdminAuthFailure(error))return;
+        if(showResult)toast(`Không thể lưu trạng thái rewards của đơn: ${error.message}`,'error');
+      }
     }
     async function syncVerifiedOrderPoints(){
       for(const order of state.orders){
@@ -1863,12 +1992,20 @@
         toast('Không thể xác nhận thanh toán cho đơn đã hủy.','error');
         return;
       }
-      order.paymentStatus=order.paymentStatus==='verified'?'unverified':'verified';
-      if(saveOrders()){
-        const shouldReopen=dialog.open&&dialogTitle.textContent.startsWith('Chi tiết');
-        await syncOrderPoints(order,true);
+      const paymentStatus=order.paymentStatus==='verified'?'unverified':'verified';
+      const shouldReopen=dialog.open&&dialogTitle.textContent.startsWith('Chi tiết');
+      try{
+        if(getAdminToken()){
+          state.orders[index]=await saveRemoteOrderPatch(order,'/payment',{paymentStatus});
+        }else{
+          order.paymentStatus=paymentStatus;
+          if(!saveOrders())throw new Error('Không thể lưu trạng thái thanh toán.');
+        }
+        await syncOrderPoints(state.orders[index],true);
         renderAll();renderNewOrderBadge();
         if(shouldReopen)openOrderDetails(index);
+      }catch(error){
+        if(!handleAdminAuthFailure(error))toast(`Không thể cập nhật thanh toán: ${error.message}`,'error');
       }
     }
     document.addEventListener('click',event=>{
@@ -1878,6 +2015,7 @@
       if(!button)return;
       const action=button.dataset.action;
       if(action==='logout'){logout();return}
+      if(action==='orders-refresh'){loadRemoteOrders();return}
       if(action==='dialog-close'||action==='confirm-cancel'){closeDialog();return}
       if(action==='confirm-yes'){confirmPendingAction();return}
       if(action==='menu-add'){openMenuForm();return}
